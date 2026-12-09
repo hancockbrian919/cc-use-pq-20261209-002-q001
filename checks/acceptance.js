@@ -6,7 +6,7 @@ import { buildRelease, openRelease } from '../release/bundles.js';
 import { Ledger } from '../workbench/ledger.js';
 import { Studio } from '../workbench/service.js';
 import { close, createWorkbench, listen } from '../workbench/http.js';
-import { inspectJourney, launchBrowser, verifyParity } from './browser.js';
+import { inspectJourney, inspectHoldJourney, launchBrowser, verifyParity, verifyHoldParity } from './browser.js';
 
 function get(origin, path) {
   return fetch(origin + path);
@@ -64,6 +64,121 @@ function summarize(run) {
   }]));
 }
 
+async function trialPost(origin, payload) {
+  return post(origin, '/api/profiles/studio/trial', payload).then(reply => reply.json());
+}
+
+async function testHoldPublication(origin) {
+  const path = '/api/profiles/studio';
+  const headRecord = await get(origin, path).then(reply => reply.json());
+  const base = headRecord.version.number;
+  const draft = structuredClone(headRecord.version.snapshot);
+  draft.holdThreshold = 300;
+  draft.bindings.push(
+    { id: 'hold-preview', action: 'page-preview', scope: 'write', sequence: ['Control+KeyK'], trigger: 'hold' },
+    { id: 't-continue', action: 'insert-title', scope: 'write', sequence: ['KeyT'] },
+  );
+  const publishedReply = await post(origin, path + '/publish', {
+    base, draft, note: '新增按住 K 预览版面，保留轻点查询与标题组合',
+  });
+  if (publishedReply.status !== 201) throw new Error('按住配置发布失败: ' + await publishedReply.text());
+  const version = (await publishedReply.json()).version.number;
+  assert.equal(version, base + 1);
+
+  // 发布前的共存校验：重复按住是阻塞，轻点/按住同组合是带说明的警告。
+  const conflictDraft = structuredClone(draft);
+  conflictDraft.bindings.push({
+    id: 'hold-dup', action: 'toggle-grid', scope: 'write',
+    sequence: ['Control+KeyK'], trigger: 'hold',
+  });
+  const previewReply = await post(origin, path + '/preview', { base: version, draft: conflictDraft });
+  const preview = await previewReply.json();
+  assert.equal(previewReply.status, 200);
+  assert.ok(preview.blockers.some(issue => issue.code === 'hold-collision' &&
+    issue.rows.includes('hold-preview') && issue.rows.includes('hold-dup')), JSON.stringify(preview.blockers));
+  assert.ok(preview.warnings.some(issue => issue.code === 'tap-hold' && issue.rows.includes('notes') &&
+    issue.message.includes('300')), JSON.stringify(preview.warnings));
+
+  // 同一个按放样本分别在 v1 旧快照与新发布上重放。
+  const sharedSample = [
+    { time: 0, type: 'down', stroke: 'Control+KeyK' },
+    { time: 100, type: 'down', stroke: 'Control+KeyK', repeat: true },
+    { time: 200, type: 'down', stroke: 'Control+KeyK', repeat: true },
+    { time: 420, type: 'up', stroke: 'Control+KeyK' },
+    { time: 700, type: 'wait' },
+  ];
+  const oldRun = await trialPost(origin, { version: 1, scope: 'write', events: sharedSample });
+  const newRun = await trialPost(origin, { version, scope: 'write', events: sharedSample });
+  assert.deepEqual(
+    oldRun.outcomes.filter(o => o.type === 'action').map(o => [o.binding, o.action, o.time]),
+    [['notes', 'find-note', 550]],
+  );
+  assert.deepEqual(
+    newRun.outcomes.filter(o => o.type === 'action').map(o => [o.binding, o.action, o.time, o.reason]),
+    [['hold-preview', 'page-preview', 300, 'hold-threshold']],
+  );
+  assert.equal(newRun.presses[0].repeats, 2);
+
+  // 阈值前（299 < 300）仍是原轻点查询。
+  const before = await trialPost(origin, {
+    version, scope: 'write',
+    events: [
+      { time: 0, type: 'down', stroke: 'Control+KeyK' },
+      { time: 299, type: 'up', stroke: 'Control+KeyK' },
+      { time: 600, type: 'wait' },
+    ],
+  });
+  assert.deepEqual(before.outcomes.filter(o => o.type === 'action').map(o => [o.binding, o.time]), [['notes', 550]]);
+
+  // 阈值相遇（300 整）按按住成立。
+  const atThreshold = await trialPost(origin, {
+    version, scope: 'write',
+    events: [
+      { time: 0, type: 'down', stroke: 'Control+KeyK' },
+      { time: 300, type: 'wait' },
+      { time: 360, type: 'up', stroke: 'Control+KeyK' },
+    ],
+  });
+  assert.deepEqual(
+    atThreshold.outcomes.filter(o => o.type === 'action').map(o => [o.binding, o.time, o.reason]),
+    [['hold-preview', 300, 'hold-threshold']],
+  );
+
+  // 按住成立后继续键不能完成标题序列，但执行自己的独立绑定。
+  const continuation = await trialPost(origin, {
+    version, scope: 'write',
+    events: [
+      { time: 0, type: 'down', stroke: 'Control+KeyK' },
+      { time: 320, type: 'wait' },
+      { time: 400, type: 'down', stroke: 'KeyT' },
+      { time: 430, type: 'up', stroke: 'KeyT' },
+      { time: 470, type: 'up', stroke: 'Control+KeyK' },
+    ],
+  });
+  assert.deepEqual(
+    continuation.outcomes.filter(o => o.type === 'action').map(o => o.binding),
+    ['hold-preview', 't-continue'],
+  );
+
+  // 旧版导出仍按原意义：v1 没有 trigger 字段，绑定数量不变。
+  const archived = await get(origin, path + '/export?version=1').then(reply => reply.json());
+  assert.equal(archived.schema, 1);
+  assert.equal(archived.version, 1);
+  assert.equal(archived.bindings.length, 11);
+  assert.ok(!archived.bindings.some(binding => binding.trigger === 'hold'));
+  assert.equal(archived.bindings.find(binding => binding.id === 'heading').sequence[1], 'KeyT');
+
+  return {
+    version,
+    sharedSampleOnV1: oldRun.outcomes.filter(o => o.type === 'action').map(o => o.binding),
+    sharedSampleOnV3: newRun.outcomes.filter(o => o.type === 'action').map(o => [o.binding, o.time]),
+    beforeThreshold: before.outcomes.filter(o => o.type === 'action').map(o => o.binding),
+    atThreshold: atThreshold.outcomes.filter(o => o.type === 'action').map(o => o.binding),
+    continuation: continuation.outcomes.filter(o => o.type === 'action').map(o => o.binding),
+    conflictCode: preview.blockers[0]?.code,
+  };
+}
+
 export async function verify() {
   const directory = await mkdtemp(join(tmpdir(), 'keyboard-studio-'));
   let server;
@@ -81,11 +196,22 @@ export async function verify() {
     const split = await inspectJourney(browser, origin, 'split');
     verifyParity(full, split);
     const publication = await testPublication(origin, ledgerPath);
+    const holdApi = await testHoldPublication(origin);
+    const holdFull = await inspectHoldJourney(browser, origin, 'full', holdApi.version);
+    const holdSplit = await inspectHoldJourney(browser, origin, 'split', holdApi.version);
+    verifyHoldParity(holdFull, holdSplit);
     console.log(JSON.stringify({
       chromium: browser.version(),
+      sizeLimitKiB: 12,
+      splitInitialTransferBytes: split.initial.jsBytes,
       full: summarize(full),
       split: summarize(split),
       publication,
+      holdApi,
+      holdBuilds: {
+        full: { editor: holdFull.editor, crafted: holdFull.crafted, live: holdFull.live },
+        split: { editor: holdSplit.editor, crafted: holdSplit.crafted, live: holdSplit.live },
+      },
     }, null, 2));
   } finally {
     if (browser) await browser.close();

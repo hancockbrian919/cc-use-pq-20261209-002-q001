@@ -45,6 +45,11 @@ const scopes = [
   { id: 'present', label: '演示' },
 ];
 
+const triggers = [
+  { id: 'tap', label: '轻点' },
+  { id: 'hold', label: '按住' },
+];
+
 const actions = [
   { id: 'open-draft', label: '打开草稿', family: '文稿' },
   { id: 'save-draft', label: '保存草稿', family: '文稿' },
@@ -70,8 +75,9 @@ export const getCatalog = () => structuredClone({
   devices: [...devices.values()],
   scopes,
   actions,
+  triggers,
   modifiers: MODIFIERS,
-  limits: { rows: 600, sequence: 3, gap: [200, 2000], trial: 180 },
+  limits: { rows: 600, sequence: 3, gap: [200, 2000], holdThreshold: [100, 2000], trial: 180 },
 });
 
 export function describeAction(id) {
@@ -80,6 +86,10 @@ export function describeAction(id) {
 
 export function describeScope(id) {
   return scopes.find(scope => scope.id === id)?.label ?? id;
+}
+
+export function describeTrigger(value) {
+  return value === 'hold' ? '按住' : '轻点';
 }
 
 export function describeKey(code) {

@@ -59,4 +59,39 @@ export const sampleTrials = [
     scope: 'write',
     text: '0 Control+KeyK\n1000 wait',
   },
+  {
+    id: 'studio-press-title',
+    label: '按放样本 · 短按后接标题',
+    scope: 'write',
+    text: [
+      '0 down Control+KeyK',
+      '120 up Control+KeyK',
+      '180 down KeyT',
+      '220 up KeyT',
+    ].join('\n'),
+  },
+  {
+    id: 'studio-hold-preview',
+    label: '按放样本 · 按住 K 出版面',
+    scope: 'write',
+    text: [
+      '0 down Control+KeyK',
+      '120 down Control+KeyK repeat',
+      '220 down Control+KeyK repeat',
+      '320 wait',
+      '420 up Control+KeyK',
+    ].join('\n'),
+  },
+  {
+    id: 'studio-hold-continue',
+    label: '按放样本 · 按住成立后继续键',
+    scope: 'write',
+    text: [
+      '0 down Control+KeyK',
+      '320 wait',
+      '400 down KeyT',
+      '430 up KeyT',
+      '470 up Control+KeyK',
+    ].join('\n'),
+  },
 ];

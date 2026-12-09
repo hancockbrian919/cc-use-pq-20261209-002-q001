@@ -34,6 +34,9 @@ function showReview(target, review) {
 function rowRecord(binding, index, context, refresh, remove, device) {
   const action = select('动作 ' + binding.id, context.catalog.actions, binding.action);
   const scope = select('场景 ' + binding.id, context.catalog.scopes, binding.scope);
+  const trigger = select('触发方式 ' + binding.id, context.catalog.triggers ?? [
+    { id: 'tap', label: '轻点' }, { id: 'hold', label: '按住' },
+  ], binding.trigger === 'hold' ? 'hold' : 'tap');
   const sequence = node('input', {
     'aria-label': '序列 ' + binding.id,
     size: 30,
@@ -50,11 +53,16 @@ function rowRecord(binding, index, context, refresh, remove, device) {
     binding.scope = scope.value;
     refresh();
   });
+  trigger.addEventListener('change', () => {
+    if (trigger.value === 'hold') binding.trigger = 'hold';
+    else delete binding.trigger;
+    refresh();
+  });
   sequence.addEventListener('input', () => {
     binding.sequence = sequence.value.trim().split(/\s+/).filter(Boolean);
     refresh();
   });
-  return [binding.id, action, scope, node('div', {}, sequence, keyList), button('删除 ' + binding.id, remove)];
+  return [binding.id, action, scope, trigger, node('div', {}, sequence, keyList), button('删除 ' + binding.id, remove)];
 }
 
 export function render(context) {
@@ -67,6 +75,11 @@ export function render(context) {
   const baseStatus = node('p', { className: 'notice', id: 'draft-base' });
   const device = select('物理配列', catalog.devices, draft.snapshot.device);
   const gap = node('input', { type: 'number', min: 200, max: 2000, step: 10, value: draft.snapshot.gap });
+  const holdThreshold = node('input', {
+    type: 'number', min: 100, max: 2000, step: 10,
+    value: draft.snapshot.holdThreshold ?? 300,
+    'aria-label': '按住阈值毫秒',
+  });
   const note = node('input', { type: 'text', maxLength: 200, value: draft.note, placeholder: '说明本次修改的用途' });
   const release = button('发布正式版本', publish, 'primary');
   const preview = button('校验变更', validate);
@@ -83,7 +96,7 @@ export function render(context) {
 
   function updateTable() {
     const selected = catalog.devices.find(item => item.id === draft.snapshot.device);
-    editorTable.replaceChildren(table(['标识', '动作', '场景', '物理键序列', '操作'],
+    editorTable.replaceChildren(table(['标识', '动作', '场景', '触发', '物理键序列', '操作'],
       draft.snapshot.bindings.map((binding, index) => rowRecord(binding, index, context, invalidate, () => {
         if (pending) return;
         draft.snapshot.bindings.splice(index, 1);
@@ -116,6 +129,7 @@ export function render(context) {
     draft = makeDraft(profile);
     device.value = draft.snapshot.device;
     gap.value = draft.snapshot.gap;
+    holdThreshold.value = draft.snapshot.holdThreshold ?? 300;
     note.value = draft.note;
     invalidate();
     updateBase();
@@ -168,6 +182,10 @@ export function render(context) {
     draft.snapshot.gap = gap.value === '' ? null : Number(gap.value);
     invalidate();
   });
+  holdThreshold.addEventListener('input', () => {
+    draft.snapshot.holdThreshold = holdThreshold.value === '' ? null : Number(holdThreshold.value);
+    invalidate();
+  });
   note.addEventListener('input', () => {
     draft.note = note.value;
     context.saveDraft(draft);
@@ -177,11 +195,12 @@ export function render(context) {
   updateTable();
   invalidate();
   mount.replaceChildren(
-    heading('编辑物理键绑定', '组合以空格隔开，修饰键和物理键以 + 相连'),
+    heading('编辑物理键绑定', '组合以空格隔开，修饰键和物理键以 + 相连；触发方式选「按住」后，需持续按住达到阈值才触发该动作'),
     baseStatus,
     node('fieldset', {},
       node('div', { className: 'fields' },
         field('物理配列', device), field('组合等待毫秒数', gap),
+        field('按住阈值毫秒（100–2000）', holdThreshold),
         button('从当前正式版重开', reset)),
       editorTable,
       node('div', { className: 'actions' }, add, preview, sandbox),
